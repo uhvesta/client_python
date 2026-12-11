@@ -267,12 +267,13 @@ class TestPushGateway(unittest.TestCase):
         # the redirected URL will have `redirect_flag` added to it,
         # which will cause the request handler to return 201.
         httpd_redirect = HTTPServer(('localhost', 0), TestHandler)
+        self.httpd_redirect = httpd_redirect
         self.redirect_address = TestHandler.redirect_address = \
             f'http://localhost:{httpd_redirect.server_address[1]}/{redirect_flag}'
 
         class TestRedirectServer(threading.Thread):
             def run(self):
-                httpd_redirect.handle_request()
+                httpd_redirect.serve_forever(poll_interval=0.05)
 
         self.redirect_server = TestRedirectServer()
         self.redirect_server.daemon = True
@@ -280,15 +281,24 @@ class TestPushGateway(unittest.TestCase):
 
         # set up the normal server to serve the example requests across test cases.
         httpd = HTTPServer(('localhost', 0), TestHandler)
+        self.httpd = httpd
         self.address = f'http://localhost:{httpd.server_address[1]}'
 
         class TestServer(threading.Thread):
             def run(self):
-                httpd.handle_request()
+                httpd.serve_forever(poll_interval=0.05)
 
         self.server = TestServer()
         self.server.daemon = True
         self.server.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.server.join()
+        self.httpd_redirect.shutdown()
+        self.httpd_redirect.server_close()
+        self.redirect_server.join()
 
 
     def test_push(self):

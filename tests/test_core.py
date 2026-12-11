@@ -1259,6 +1259,52 @@ class TestCollectorRegistry(unittest.TestCase):
         for _ in registry.restricted_registry(['target_info', 's_sum']).collect():
             self.assertFalse(registry._lock.locked())
 
+    def test_restricted_registry_concurrent_unnamed_register_unregister(self):
+        import threading
+        registry = CollectorRegistry(support_collectors_without_names=True)
+
+        class UnnamedCollector:
+            def describe(self):
+                return []
+
+            def collect(self):
+                m = Metric('unnamed', 'help', 'gauge')
+                m.add_sample('unnamed', {}, 1.0)
+                return [m]
+
+        collector = UnnamedCollector()
+        restricted = registry.restricted_registry(['unnamed', 'target_info'])
+        errors = []
+        observed = []
+
+        def writer():
+            try:
+                registry.register(collector)
+                registry.set_target_info({'registered': 'yes'})
+            except Exception as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                names = [m.name for m in restricted.collect()]
+                observed.append(names)
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=writer)
+        t2 = threading.Thread(target=reader)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        self.assertEqual(errors, [])
+        # Because register(collector) happens-before set_target_info(), any atomic
+        # snapshot of the registry that observes target_info must also include
+        # the unnamed collector.
+        for names in observed:
+            if 'target' in names:
+                self.assertIn('unnamed', names)
+
 
 class LegacyValidationContextManager:
     def __enter__(self):

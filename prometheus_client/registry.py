@@ -158,9 +158,9 @@ class RestrictedRegistry:
         self._registry = registry
 
     def collect(self) -> Iterable[Metric]:
-        collectors = set(self._registry._collectors_without_names)
         target_info_metric = None
         with self._registry._lock:
+            collectors = set(self._registry._collectors_without_names)
             if 'target_info' in self._name_set and self._registry._target_info:
                 target_info_metric = self._registry._target_info_metric()
             for name in self._name_set:
