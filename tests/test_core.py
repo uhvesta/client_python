@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
 import time
 import unittest
 
@@ -142,6 +142,80 @@ class TestCounter(unittest.TestCase):
                 'zyxwvutsrqponmlkjihgfedcba': '26+16 characters',
                 'y123456': '7+15 characters',
             })
+
+    def test_concurrent_inc_exemplar_and_collect_consistent(self):
+        c = Counter('c_ex', 'help', registry=self.registry)
+        errors = []
+        ready = Barrier(2)
+
+        def writer():
+            try:
+                ready.wait()
+                for i in range(1, 6):
+                    c.inc(1.0, exemplar={'id': str(i)})
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                ready.wait()
+                for _ in range(10):
+                    samples = {s.name: s for s in list(c.collect())[0].samples}
+                    total = samples['c_ex_total']
+                    if total.value > 0:
+                        self.assertIsNotNone(total.exemplar)
+                        self.assertEqual(total.exemplar.labels['id'], str(int(total.value)))
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = Thread(target=writer)
+        t2 = Thread(target=reader)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        if errors:
+            raise errors[0]
+
+    def test_concurrent_reset_and_collect_consistent(self):
+        c = Counter('c_rst', 'help', registry=self.registry)
+        c.inc(1.0, exemplar={'id': '1'})
+        initial_created = next(s.value for s in list(c.collect())[0].samples if s.name == 'c_rst_created')
+        time.sleep(0.01)
+        errors = []
+        ready = Barrier(2)
+
+        def writer():
+            try:
+                ready.wait()
+                c.reset()
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                ready.wait()
+                for _ in range(10):
+                    samples = {s.name: s for s in list(c.collect())[0].samples}
+                    total = samples['c_rst_total']
+                    created = samples['c_rst_created'].value
+                    if total.value == 0.0:
+                        self.assertGreater(created, initial_created)
+                        self.assertIsNone(total.exemplar)
+                    else:
+                        self.assertEqual(created, initial_created)
+                        self.assertIsNotNone(total.exemplar)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = Thread(target=writer)
+        t2 = Thread(target=reader)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        if errors:
+            raise errors[0]
 
 
 class TestDisableCreated(unittest.TestCase):

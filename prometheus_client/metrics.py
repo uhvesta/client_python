@@ -338,6 +338,7 @@ class Counter(MetricWrapperBase):
     _type = 'counter'
 
     def _metric_init(self) -> None:
+        self._lock = Lock()
         self._value = values.ValueClass(self._type, self._name, self._name + '_total', self._labelnames,
                                         self._labelvalues, self._documentation)
         self._created = time.time()
@@ -347,15 +348,18 @@ class Counter(MetricWrapperBase):
         self._raise_if_not_observable()
         if amount < 0:
             raise ValueError('Counters can only be incremented by non-negative amounts.')
-        self._value.inc(amount)
-        if exemplar:
-            _validate_exemplar(exemplar)
-            self._value.set_exemplar(Exemplar(exemplar, amount, time.time()))
+        with self._lock:
+            self._value.inc(amount)
+            if exemplar:
+                _validate_exemplar(exemplar)
+                self._value.set_exemplar(Exemplar(exemplar, amount, time.time()))
 
     def reset(self) -> None:
         """Reset the counter to zero. Use this when a logical process restarts without restarting the actual python process."""
-        self._value.set(0)
-        self._created = time.time()
+        with self._lock:
+            self._value.set(0)
+            self._value.set_exemplar(None)
+            self._created = time.time()
 
     def count_exceptions(self, exception: Union[Type[BaseException], Tuple[Type[BaseException], ...]] = Exception) -> ExceptionCounter:
         """Count exceptions in a block of code or function.
@@ -368,11 +372,15 @@ class Counter(MetricWrapperBase):
         return ExceptionCounter(self, exception)
 
     def _child_samples(self) -> Iterable[Sample]:
-        sample = Sample('_total', {}, self._value.get(), None, self._value.get_exemplar())
+        with self._lock:
+            value = self._value.get()
+            exemplar = self._value.get_exemplar()
+            created = self._created
+        sample = Sample('_total', {}, value, None, exemplar)
         if _use_created:
             return (
                 sample,
-                Sample('_created', {}, self._created, None, None)
+                Sample('_created', {}, created, None, None)
             )
         return (sample,)
 
