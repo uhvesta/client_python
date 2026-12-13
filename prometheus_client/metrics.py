@@ -546,6 +546,7 @@ class Summary(MetricWrapperBase):
     _reserved_labelnames = ['quantile']
 
     def _metric_init(self) -> None:
+        self._lock = Lock()
         self._count = values.ValueClass(self._type, self._name, self._name + '_count', self._labelnames,
                                         self._labelvalues, self._documentation)
         self._sum = values.ValueClass(self._type, self._name, self._name + '_sum', self._labelnames, self._labelvalues, self._documentation)
@@ -562,8 +563,9 @@ class Summary(MetricWrapperBase):
         for details.
         """
         self._raise_if_not_observable()
-        self._count.inc(1)
-        self._sum.inc(amount)
+        with self._lock:
+            self._count.inc(1)
+            self._sum.inc(amount)
 
     def time(self) -> Timer:
         """Time a block of code or function, and observe the duration in seconds.
@@ -573,9 +575,12 @@ class Summary(MetricWrapperBase):
         return Timer(self, 'observe')
 
     def _child_samples(self) -> Iterable[Sample]:
+        with self._lock:
+            count_value = self._count.get()
+            sum_value = self._sum.get()
         samples = [
-            Sample('_count', {}, self._count.get(), None, None),
-            Sample('_sum', {}, self._sum.get(), None, None),
+            Sample('_count', {}, count_value, None, None),
+            Sample('_sum', {}, sum_value, None, None),
         ]
         if _use_created:
             samples.append(Sample('_created', {}, self._created, None, None))
@@ -660,6 +665,7 @@ class Histogram(MetricWrapperBase):
         self._upper_bounds = buckets
 
     def _metric_init(self) -> None:
+        self._lock = Lock()
         self._buckets: List[values.ValueClass] = []
         self._created = time.time()
         bucket_labelnames = self._labelnames + ('le',)
@@ -687,16 +693,17 @@ class Histogram(MetricWrapperBase):
         NaN observations are counted in the +Inf bucket and make the sum NaN.
         """
         self._raise_if_not_observable()
-        self._sum.inc(amount)
-        for i, bound in enumerate(self._upper_bounds):
-            if amount <= bound:
-                self._buckets[i].inc(1)
-                if exemplar:
-                    _validate_exemplar(exemplar)
-                    self._buckets[i].set_exemplar(Exemplar(exemplar, amount, time.time()))
-                break
-        else:
-            self._buckets[-1].inc(1)
+        with self._lock:
+            self._sum.inc(amount)
+            for i, bound in enumerate(self._upper_bounds):
+                if amount <= bound:
+                    self._buckets[i].inc(1)
+                    if exemplar:
+                        _validate_exemplar(exemplar)
+                        self._buckets[i].set_exemplar(Exemplar(exemplar, amount, time.time()))
+                    break
+            else:
+                self._buckets[-1].inc(1)
 
     def time(self) -> Timer:
         """Time a block of code or function, and observe the duration in seconds.
@@ -708,11 +715,13 @@ class Histogram(MetricWrapperBase):
     def _child_samples(self) -> Iterable[Sample]:
         samples = []
         acc = 0.0
-        for i, bound in enumerate(self._upper_bounds):
-            acc += self._buckets[i].get()
-            samples.append(Sample('_bucket', {'le': floatToGoString(bound)}, acc, None, self._buckets[i].get_exemplar()))
+        with self._lock:
+            for i, bound in enumerate(self._upper_bounds):
+                acc += self._buckets[i].get()
+                samples.append(Sample('_bucket', {'le': floatToGoString(bound)}, acc, None, self._buckets[i].get_exemplar()))
+            sum_value = self._sum.get()
         samples.append(Sample('_count', {}, acc, None, None))
-        samples.append(Sample('_sum', {}, self._sum.get(), None, None))
+        samples.append(Sample('_sum', {}, sum_value, None, None))
         if _use_created:
             samples.append(Sample('_created', {}, self._created, None, None))
         return tuple(samples)

@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import math
 import os
-from threading import Barrier, Event
+from threading import Barrier, Event, Thread
 import time
 import unittest
 
@@ -405,6 +405,37 @@ class TestSummary(unittest.TestCase):
 
         assert_not_observable(manager)
 
+    def test_concurrent_observe_and_collect_consistent(self):
+        errors = []
+        ready = Barrier(2)
+
+        def writer():
+            try:
+                ready.wait()
+                for _ in range(3):
+                    self.summary.observe(10.0)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                ready.wait()
+                for _ in range(5):
+                    metrics_list = list(self.registry.collect())
+                    samples = {s.name: s.value for m in metrics_list for s in m.samples}
+                    self.assertEqual(samples['s_sum'], samples['s_count'] * 10.0)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = Thread(target=writer)
+        t2 = Thread(target=reader)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        if errors:
+            raise errors[0]
+
 
 class TestHistogram(unittest.TestCase):
     def setUp(self):
@@ -562,6 +593,47 @@ class TestHistogram(unittest.TestCase):
                 'zyxwvutsrqponmlkjihgfedcba': '26+16 characters',
                 'y123456': '7+15 characters',
             })
+
+    def test_concurrent_observe_and_collect_consistent(self):
+        h = Histogram('h_conc', 'help', buckets=[1.0, 5.0, float('inf')], registry=self.registry)
+        errors = []
+        ready = Barrier(2)
+
+        def writer():
+            try:
+                ready.wait()
+                for _ in range(10):
+                    h.observe(2.0)
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                ready.wait()
+                for _ in range(10):
+                    samples = list(h.collect())[0].samples
+                    by_name = {}
+                    for s in samples:
+                        if s.name == 'h_conc_bucket':
+                            by_name[('bucket', s.labels['le'])] = s.value
+                        else:
+                            by_name[s.name] = s.value
+                    count = by_name['h_conc_count']
+                    self.assertEqual(by_name['h_conc_sum'], count * 2.0)
+                    self.assertEqual(by_name[('bucket', '+Inf')], count)
+                    self.assertEqual(by_name[('bucket', '5.0')], count)
+                    self.assertEqual(by_name[('bucket', '1.0')], 0.0)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t1 = Thread(target=writer)
+        t2 = Thread(target=reader)
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+        if errors:
+            raise errors[0]
 
 
 class TestInfo(unittest.TestCase):
