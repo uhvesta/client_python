@@ -698,6 +698,13 @@ class TestMmapedDict(unittest.TestCase):
             [('abc', 42.0, 987.0), (key, 123.0, 876.0), ('def', 17.0, 765.0)],
             list(self.d.read_all_values()))
 
+    def test_expansion_closes_previous_mmap(self):
+        old_m = self.d._m
+        key = 'a' * mmap_dict._INITIAL_MMAP_SIZE
+        self.d.write_value(key, 123.0, 987.0)
+        self.assertTrue(old_m.closed)
+        self.assertFalse(self.d._m.closed)
+
     def test_corruption_detected(self):
         self.d.write_value('abc', 42.0, 987.0)
         # corrupt the written data

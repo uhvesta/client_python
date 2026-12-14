@@ -5,7 +5,9 @@ import ssl
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib
+from wsgiref.simple_server import make_server as real_make_server
 
 import pytest
 
@@ -266,29 +268,37 @@ class TestPushGateway(unittest.TestCase):
         # set up a separate server to serve a fake redirected request.
         # the redirected URL will have `redirect_flag` added to it,
         # which will cause the request handler to return 201.
-        httpd_redirect = HTTPServer(('localhost', 0), TestHandler)
+        self.httpd_redirect = HTTPServer(('127.0.0.1', 0), TestHandler)
         self.redirect_address = TestHandler.redirect_address = \
-            f'http://localhost:{httpd_redirect.server_address[1]}/{redirect_flag}'
+            f'http://127.0.0.1:{self.httpd_redirect.server_address[1]}/{redirect_flag}'
 
         class TestRedirectServer(threading.Thread):
-            def run(self):
-                httpd_redirect.handle_request()
+            def run(this):
+                self.httpd_redirect.serve_forever(poll_interval=0.01)
 
         self.redirect_server = TestRedirectServer()
         self.redirect_server.daemon = True
         self.redirect_server.start()
 
         # set up the normal server to serve the example requests across test cases.
-        httpd = HTTPServer(('localhost', 0), TestHandler)
-        self.address = f'http://localhost:{httpd.server_address[1]}'
+        self.httpd = HTTPServer(('127.0.0.1', 0), TestHandler)
+        self.address = f'http://127.0.0.1:{self.httpd.server_address[1]}'
 
         class TestServer(threading.Thread):
-            def run(self):
-                httpd.handle_request()
+            def run(this):
+                self.httpd.serve_forever(poll_interval=0.01)
 
         self.server = TestServer()
         self.server.daemon = True
         self.server.start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.server.join()
+        self.httpd_redirect.shutdown()
+        self.httpd_redirect.server_close()
+        self.redirect_server.join()
 
 
     def test_push(self):
@@ -698,7 +708,7 @@ class TestWsgiTLS(unittest.TestCase):
         request_tls_version=ssl.TLSVersion.TLSv1_3,
         expect_exception=None
     ):
-        self.httpd, self.t = start_wsgi_server(port=0, **server_kwargs)
+        self.httpd, self.t = start_wsgi_server(port=0, addr='127.0.0.1', **server_kwargs)
         port = self.httpd.server_address[1]
 
         if use_server_tls:
@@ -712,10 +722,10 @@ class TestWsgiTLS(unittest.TestCase):
             if client_tls_kwargs is not None:
                 ctx.load_cert_chain(**client_tls_kwargs)
             
-            url = f"https://localhost:{port}/metrics"
+            url = f"https://127.0.0.1:{port}/metrics"
         else:
             ctx = None
-            url = f"http://localhost:{port}/metrics"
+            url = f"http://127.0.0.1:{port}/metrics"
 
         if expect_exception is not None:
             self.assertRaises(
@@ -725,8 +735,8 @@ class TestWsgiTLS(unittest.TestCase):
                 context=ctx
             )
         else:
-            response = urllib.request.urlopen(url, context=ctx)
-            self.assertEqual(response.status, 200)
+            with urllib.request.urlopen(url, context=ctx) as response:
+                self.assertEqual(response.status, 200)
 
     def test_tls_disabled(self):
         self._assert_tls_connection(server_kwargs={}, use_server_tls=False)
@@ -816,6 +826,24 @@ class TestWsgiTLS(unittest.TestCase):
             client_tls_kwargs=client_tls_kwargs,
             expect_exception=ssl.SSLError
         )
+
+    def test_start_wsgi_server_closes_socket_on_tls_error(self):
+        created_sockets = []
+
+        def capture_make_server(*args, **kwargs):
+            srv = real_make_server(*args, **kwargs)
+            created_sockets.append(srv.socket)
+            return srv
+
+        with mock.patch('prometheus_client.exposition.make_server', side_effect=capture_make_server):
+            with self.assertRaises(FileNotFoundError):
+                start_wsgi_server(
+                    port=0,
+                    certfile=os.path.join(self.certs_dir, 'missing-cert.pem'),
+                    keyfile=os.path.join(self.certs_dir, 'missing-key.pem'),
+                )
+        self.assertEqual(len(created_sockets), 1)
+        self.assertEqual(created_sockets[0].fileno(), -1)
 
 
 @pytest.mark.parametrize("scenario", [
