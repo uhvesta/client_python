@@ -1,6 +1,7 @@
 import socketserver as SocketServer
 import threading
 import unittest
+from unittest import mock
 
 from prometheus_client import CollectorRegistry, Gauge
 from prometheus_client.bridge.graphite import GraphiteBridge
@@ -20,7 +21,7 @@ class TestGraphiteBridge(unittest.TestCase):
             def handle(s):
                 self.data = s.request.recv(1024)
 
-        server = SocketServer.TCPServer(('', 0), TCPHandler)
+        server = SocketServer.TCPServer(('127.0.0.1', 0), TCPHandler)
 
         class ServingThread(threading.Thread):
             def run(self):
@@ -30,8 +31,8 @@ class TestGraphiteBridge(unittest.TestCase):
         self.t = ServingThread()
         self.t.start()
 
-        # Explicitly use localhost as the target host, since connecting to 0.0.0.0 fails on Windows
-        self.address = ('localhost', server.server_address[1])
+        # Bind and connect to 127.0.0.1 explicitly so localhost -> ::1 cannot collide with another listener.
+        self.address = ('127.0.0.1', server.server_address[1])
         self.gb = GraphiteBridge(self.address, self.registry, _timer=fake_timer)
 
     def _use_tags(self):
@@ -102,3 +103,20 @@ class TestGraphiteBridge(unittest.TestCase):
         self.t.join()
 
         self.assertEqual(b'labels;a=c__8 1.0 1434898897\n', self.data)
+
+
+class TestGraphiteBridgeErrors(unittest.TestCase):
+    def test_push_closes_socket_on_sendall_error(self):
+        registry = CollectorRegistry()
+        Gauge('g', 'help', registry=registry).inc()
+        gb = GraphiteBridge(('localhost', 2003), registry, _timer=fake_timer)
+
+        fake_conn = mock.MagicMock()
+        fake_conn.__enter__.return_value = fake_conn
+        fake_conn.sendall.side_effect = OSError('broken pipe')
+
+        with mock.patch('prometheus_client.bridge.graphite.socket.create_connection', return_value=fake_conn):
+            with self.assertRaises(OSError):
+                gb.push()
+
+        fake_conn.__exit__.assert_called_once()

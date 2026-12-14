@@ -63,23 +63,28 @@ class MmapedDict:
     def __init__(self, filename, read_mode=False):
         self._f = open(filename, 'rb' if read_mode else 'a+b')
         self._fname = filename
-        capacity = os.fstat(self._f.fileno()).st_size
-        if capacity == 0:
-            self._f.truncate(_INITIAL_MMAP_SIZE)
-            capacity = _INITIAL_MMAP_SIZE
-        self._capacity = capacity
-        self._m = mmap.mmap(self._f.fileno(), self._capacity,
-                            access=mmap.ACCESS_READ if read_mode else mmap.ACCESS_WRITE)
+        self._m = None
+        try:
+            capacity = os.fstat(self._f.fileno()).st_size
+            if capacity == 0:
+                self._f.truncate(_INITIAL_MMAP_SIZE)
+                capacity = _INITIAL_MMAP_SIZE
+            self._capacity = capacity
+            self._m = mmap.mmap(self._f.fileno(), self._capacity,
+                                access=mmap.ACCESS_READ if read_mode else mmap.ACCESS_WRITE)
 
-        self._positions = {}
-        self._used = _unpack_integer(self._m, 0)[0]
-        if self._used == 0:
-            self._used = 8
-            _pack_integer(self._m, 0, self._used)
-        else:
-            if not read_mode:
-                for key, _, _, pos in self._read_all_values():
-                    self._positions[key] = pos
+            self._positions = {}
+            self._used = _unpack_integer(self._m, 0)[0]
+            if self._used == 0:
+                self._used = 8
+                _pack_integer(self._m, 0, self._used)
+            else:
+                if not read_mode:
+                    for key, _, _, pos in self._read_all_values():
+                        self._positions[key] = pos
+        except BaseException:
+            self.close()
+            raise
 
     @staticmethod
     def read_all_values_from_file(filename):
@@ -107,8 +112,11 @@ class MmapedDict:
         # Pad to be 8-byte aligned.
         padded = encoded + (b' ' * (8 - (len(encoded) + 4) % 8))
         value = struct.pack(f'i{len(padded)}sdd'.encode(), len(encoded), padded, 0.0, 0.0)
-        while self._used + len(value) > self._capacity:
-            self._capacity *= 2
+        if self._used + len(value) > self._capacity:
+            self._m.close()
+            self._m = None
+            while self._used + len(value) > self._capacity:
+                self._capacity *= 2
             self._f.truncate(self._capacity)
             self._m = mmap.mmap(self._f.fileno(), self._capacity)
         self._m[self._used:self._used + len(value)] = value
@@ -140,9 +148,10 @@ class MmapedDict:
         _pack_two_doubles(self._m, pos, value, timestamp)
 
     def close(self):
-        if self._f:
+        if self._m is not None:
             self._m.close()
             self._m = None
+        if self._f:
             self._f.close()
             self._f = None
 
